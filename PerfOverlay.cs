@@ -1,6 +1,6 @@
 // Perf Overlay - a very small always-on-top readout of FPS, CPU and GPU (usage and temperature).
 //   FPS      : frames of the program in front, counted by Intel's shared PresentMon service (no admin, nothing injected into games)
-//   CPU use  : Windows itself          CPU temp : the ASUS control device that comes with ASUS laptops
+//   CPU use  : Windows itself          CPU temp : the ASUS control device on ASUS laptops, otherwise the sensor Windows reports
 //   GPU      : NVIDIA's own library (nvml.dll)
 // Build with build.ps1 (uses the C# compiler that ships with Windows, so C# 5 syntax only).
 using System;
@@ -22,7 +22,8 @@ using Microsoft.Win32.SafeHandles;
 
 [assembly: AssemblyTitle("Perf Overlay")]
 [assembly: AssemblyProduct("Perf Overlay")]
-[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]      // never load a library from the program's own folder
 
 namespace PerfOverlay
 {
@@ -153,6 +154,26 @@ namespace PerfOverlay
             if (!DeviceIoControl(h, 0x0022240C, a, 16, b, 16, out got, IntPtr.Zero)) return -1;
             int t = BitConverter.ToInt32(b, 0) - 65536;
             return t > 0 && t < 125 ? t : -1;
+        }
+    }
+
+    // The temperature Windows itself knows, for PCs without the ASUS device: the hottest "thermal zone"
+    sealed class ZoneSensor
+    {
+        [DllImport("pdh", CharSet = CharSet.Unicode)] static extern uint PdhOpenQueryW(string source, IntPtr user, out IntPtr query);
+        [DllImport("pdh", CharSet = CharSet.Unicode)] static extern uint PdhAddEnglishCounterW(IntPtr query, string path, IntPtr user, out IntPtr counter);
+        [DllImport("pdh")] static extern uint PdhCollectQueryData(IntPtr query);
+        [DllImport("pdh", CharSet = CharSet.Unicode)] static extern uint PdhGetFormattedCounterArrayW(IntPtr counter, uint format, ref uint size, out uint count, IntPtr items);
+        IntPtr query, counter; bool tried;
+        public int Read()
+        {
+            if (!tried) { tried = true; if (PdhOpenQueryW(null, IntPtr.Zero, out query) != 0 || PdhAddEnglishCounterW(query, @"\Thermal Zone Information(*)\High Precision Temperature", IntPtr.Zero, out counter) != 0) counter = IntPtr.Zero; }
+            if (counter == IntPtr.Zero || PdhCollectQueryData(query) != 0) return -1;
+            uint size = 0, n; PdhGetFormattedCounterArrayW(counter, 0x200, ref size, out n, IntPtr.Zero); if (size == 0 || size > 100000) return -1;
+            int best = -1; IntPtr m = Marshal.AllocHGlobal((int)size);
+            try { if (PdhGetFormattedCounterArrayW(counter, 0x200, ref size, out n, m) == 0) for (int i = 0; i < n; i++) if (Marshal.ReadInt32(m, i * 24 + 8) <= 1) { double t = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(m, i * 24 + 16)) / 10 - 273.15; if (t > 0 && t < 125) best = Math.Max(best, (int)Math.Round(t)); } }
+            finally { Marshal.FreeHGlobal(m); }
+            return best;
         }
     }
 
@@ -357,7 +378,7 @@ namespace PerfOverlay
 
         void Work()
         {
-            var fps = new FrameCounter(); var cpu = new Cpu(); var asus = new AsusSensors(); var gpu = new Nvidia();
+            var fps = new FrameCounter(); var cpu = new Cpu(); var asus = new AsusSensors(); var zone = new ZoneSensor(); var gpu = new Nvidia();
             int n = 0, cpuTemp = -1; cpu.Use(); var clock = Stopwatch.StartNew(); long due = 1000;
             while (!stop.WaitOne((int)Math.Max(50, due - clock.ElapsedMilliseconds)))
             {
@@ -371,7 +392,7 @@ namespace PerfOverlay
                     s.CpuUse = cpu.Use();
                     if (!hidden)
                     {
-                        if (n++ % 2 == 0) cpuTemp = asus.Read(AsusSensors.CpuTemp);      // the slowest sensor, so every other second
+                        if (n++ % 2 == 0) { cpuTemp = asus.Read(AsusSensors.CpuTemp); if (cpuTemp < 0) cpuTemp = zone.Read(); }      // the slowest sensor, so every other second
                         s.CpuTemp = cpuTemp;
                         gpu.Read(s, s.Fps > 0);
                         if (!s.GpuAsleep && s.GpuTemp < 0) s.GpuTemp = asus.Read(AsusSensors.GpuTemp);
@@ -474,7 +495,7 @@ namespace PerfOverlay
                 w.Show(); w.Begin();
                 ThreadPool.RegisterWaitForSingleObject(again, delegate { w.BeginInvoke(new Action(w.ToggleHidden)); }, null, -1, false);
                 ThreadPool.RegisterWaitForSingleObject(bye, delegate { w.BeginInvoke(new Action(w.Close)); }, null, -1, true);        // an update is about to replace this version
-                Updater.Begin("");
+                Updater.Begin(delegate { return ""; });
                 Application.Run(w);
                 return 0;
             }

@@ -37,20 +37,28 @@ static class Updater
     public static void Setup(string programName, string shownName, string repository, string quitEventName) { name = programName; title = shownName; repo = repository; quitEvent = quitEventName; }
     public static bool Enabled { get { return Get("check") != "0"; } set { Set("check", value ? "1" : "0"); } }
 
-    public static void Begin(string restartArguments)
+    // restartArguments: asked for at the moment of each check, for example to come back with or without a window
+    public static void Begin(Func<string> restartArguments)
     {
-        again = restartArguments; timer = new System.Threading.Timer(delegate
+        restart = restartArguments; timer = new System.Threading.Timer(delegate
         {
             try { File.Delete(Exe + ".old"); } catch (IOException) { } catch (UnauthorizedAccessException) { }       // the version before the last update
             DateTime last; if (Enabled && !(DateTime.TryParse(Get("last"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out last) && (DateTime.UtcNow - last).TotalHours < 20)) Look(false);
         }, null, 30000, 3600000);
     }
-    static string again = "";
-    public static void Look(bool asked) { try { Process.Start(new ProcessStartInfo(Exe, "--check-updates " + Process.GetCurrentProcess().Id + (asked ? " --asked" : "") + " --again \"" + again.Replace("\"", "'") + "\"") { UseShellExecute = false }).Dispose(); } catch (Exception) { } }
+    static string again = ""; static Func<string> restart = delegate { return ""; };
+    public static void Look(bool asked) { try { Process.Start(new ProcessStartInfo(Exe, "--check-updates " + Process.GetCurrentProcess().Id + (asked ? " --asked" : "") + " --again \"" + restart().Replace("\"", "'") + "\"") { UseShellExecute = false }).Dispose(); } catch (Exception) { } }
 
     static Dictionary<string, string> Read() { var d = new Dictionary<string, string>(); try { foreach (var l in File.ReadAllLines(Ini)) { int i = l.IndexOf('='); if (i > 0) d[l.Substring(0, i)] = l.Substring(i + 1); } } catch (IOException) { } catch (UnauthorizedAccessException) { } return d; }
     static string Get(string k) { string v; return Read().TryGetValue(k, out v) ? v : ""; }
-    static void Set(string k, string v) { var d = Read(); d[k] = v; try { File.WriteAllLines(Ini, d.Select(p => p.Key + "=" + p.Value)); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+    static void Set(string k, string v) { var d = Read(); d[k] = v; 
+        try
+        {
+            string tmp = Ini + ".new"; var b = Encoding.UTF8.GetBytes(string.Concat(d.Select(p => p.Key + "=" + p.Value + "\r\n"))); using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write)) { f.Write(b, 0, b.Length); f.Flush(true); }
+            if (File.Exists(Ini)) File.Replace(tmp, Ini, null); else File.Move(tmp, Ini);        // so a power cut can't leave half a file
+        }
+        catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
 
     // ---------- the second copy ----------
     public static bool Handle(string[] args)              // true = this was the second copy, and it is done
@@ -112,7 +120,7 @@ static class Updater
         if (r == null || r.Version <= Current) { if (asked) Say("You have the newest version, " + Current + "."); return; }
         if (!asked) { if (Get("skip") == r.Version.ToString()) return; while (Busy()) { Thread.Sleep(30000); if (!Alive(pid)) return; } }
         SetProcessDPIAware(); Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-        float scale; using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96; Application.Run(new Popup(r, pid, scale));
+        float scale; using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96; Application.Run(new Popup(r, pid, scale, asked));
     }
     static void Say(string text) { if (Answer == null) MessageBox.Show(text, title, MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly); else File.WriteAllText(Exe + ".said.txt", text); }
 
@@ -144,25 +152,33 @@ static class Updater
     // Everything is placed by hand from the size of the text, so it fits at any screen scaling. Windows' own scaling of old-style windows made the text box cover the buttons at 125%.
     sealed class Popup : Form
     {
-        readonly Label head = new Label(), status = new Label(); readonly TextBox notes = new TextBox(); readonly Button yes, later, skip; readonly float k; bool working;
+        readonly Label head = new Label(), status = new Label(); readonly TextBox notes = new TextBox(); readonly Button yes, later, skip; readonly float k; readonly bool asked; bool working;
         [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr h, int what, ref int value, int size);
+#if UPDATETEST
+        [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+#endif
         static Color C(int rgb) { return Color.FromArgb(255, rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255); }
         int S(double v) { return (int)Math.Round(v * k); }
         static int Tall(string text, Font f, int width) { return TextRenderer.MeasureText(text, f, new Size(width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height; }
 
-        public Popup(Release r, int pid, float scale)
+        // A popup nobody asked for must not take the keyboard: the next Enter, meant for a chat or a document, would start the update
+        protected override bool ShowWithoutActivation { get { return !asked; } }
+        protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 8; return p; } }          // on top. The TopMost property would take the keyboard too
+
+        public Popup(Release r, int pid, float scale, bool asked)
         {
-            k = scale; AutoScaleMode = AutoScaleMode.None; Font = new Font("Segoe UI", 13 * k, GraphicsUnit.Pixel); BackColor = C(0x191919); ForeColor = C(0xEFEFEF);
-            Text = title + " update"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; StartPosition = FormStartPosition.CenterScreen; TopMost = true; Icon = Icon.ExtractAssociatedIcon(Exe);
+            this.asked = asked; k = scale; AutoScaleMode = AutoScaleMode.None; Font = new Font("Segoe UI", 13 * k, GraphicsUnit.Pixel); BackColor = C(0x191919); ForeColor = C(0xEFEFEF);
+            Text = title + " update"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; StartPosition = asked ? FormStartPosition.CenterScreen : FormStartPosition.Manual; Icon = Icon.ExtractAssociatedIcon(Exe);
             head.Text = title + " " + r.Version + " is available"; head.Font = new Font("Segoe UI Semibold", 18 * k, GraphicsUnit.Pixel); head.UseMnemonic = status.UseMnemonic = false; status.ForeColor = C(0xB4B4B4);
             notes.Multiline = true; notes.ReadOnly = true; notes.BorderStyle = BorderStyle.None; notes.BackColor = C(0x242424); notes.ForeColor = C(0xEFEFEF); notes.TabStop = false; notes.AccessibleName = "What's new"; notes.Text = r.Notes == "" ? "No notes for this version." : r.Notes;
             Controls.Add(head); Controls.Add(status); Controls.Add(notes);
             yes = Add("Update now", C(0xEFEFEF), C(0x121212)); later = Add("Later", C(0x333333), C(0xEFEFEF)); skip = Add("Skip this version", C(0x191919), C(0xB4B4B4));
             yes.Click += delegate { Begin(r, pid); }; later.Click += delegate { Close(); }; skip.Click += delegate { Set("skip", r.Version.ToString()); Close(); };
             AcceptButton = yes; CancelButton = later; ActiveControl = yes; Tell("You have " + Current + ". Do you want to update?");
+            if (!asked) { var a = Screen.PrimaryScreen.WorkingArea; Location = new Point(a.Right - Width - S(12), a.Bottom - Height - S(12)); }      // out of the way, above the clock
             FormClosing += delegate(object s, FormClosingEventArgs e) { if (working && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
 #if UPDATETEST
-            Shown += delegate { using (var b = new Bitmap(Width, Height)) { DrawToBitmap(b, new Rectangle(0, 0, Width, Height)); b.Save(Exe + ".popup.png"); } (Answer == "yes" ? yes : Answer == "skip" ? skip : later).PerformClick(); };
+            Shown += delegate { using (var b = new Bitmap(Width, Height)) { DrawToBitmap(b, new Rectangle(0, 0, Width, Height)); b.Save(Exe + ".popup.png"); } File.WriteAllText(Exe + ".focus.txt", GetForegroundWindow() == Handle ? "took the keyboard" : "left the keyboard alone"); (Answer == "yes" ? yes : Answer == "skip" ? skip : later).PerformClick(); };
 #endif
         }
         Button Add(string text, Color back, Color fore)
@@ -197,7 +213,6 @@ static class Updater
         }
 
 #if SELFTEST
-        protected override bool ShowWithoutActivation { get { return true; } }
         // Draws the popup at a screen scaling and looks for anything that is cut off or covered. "" = fine
         public string Problems(string message, string picture)
         {
@@ -215,6 +230,15 @@ static class Updater
 #endif
     }
 #if SELFTEST
-    public static string PopupProblems(float scale, string notes, string message, string picture) { using (var p = new Popup(new Release { Version = new Version(9, 9, 9), Notes = notes }, 0, scale)) return p.Problems(message, picture); }
+    [DllImport("user32")] static extern IntPtr GetActiveWindow();
+    // Does the popup take the keyboard from a window that is being typed in?
+    public static bool PopupTakesKeyboard(bool asked)
+    {
+        using (var typing = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-9000, 0) }) using (var p = new Popup(new Release { Version = new Version(9, 9, 9) }, 0, 1, asked))
+        {
+            typing.Show(); typing.Activate(); Application.DoEvents(); p.StartPosition = FormStartPosition.Manual; p.Location = new Point(-9000, 0); p.ShowInTaskbar = false; p.Show(); Application.DoEvents(); return GetActiveWindow() != typing.Handle;
+        }
+    }
+    public static string PopupProblems(float scale, string notes, string message, string picture) { using (var p = new Popup(new Release { Version = new Version(9, 9, 9), Notes = notes }, 0, scale, false)) return p.Problems(message, picture); }
 #endif
 }

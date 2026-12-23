@@ -1,4 +1,5 @@
 // Clicks through every option of Perf Overlay with made-up readings, and saves pictures of its different looks.
+// "SelfTest.exe <folder> live <process id>" reads the real sensors and that program's FPS for a few seconds instead.
 // Build: build.ps1 -Out SelfTest.exe -Extra SelfTest.cs     Run: SelfTest.exe <folder>
 using System;
 using System.Collections.Generic;
@@ -17,9 +18,17 @@ namespace PerfOverlay
         static readonly List<string> log = new List<string>(); static int fails;
         public static void Check(string what, bool ok) { log.Add((ok ? "ok    " : "FAIL  ") + what); if (!ok) fails++; }
 
+        static void Live(uint pid)
+        {
+            var fps = new FrameCounter(); var cpu = new Cpu(); var asus = new AsusSensors(); var zone = new ZoneSensor(); var gpu = new Nvidia(); cpu.Use(); fps.Read(pid);
+            for (int i = 0; i < 12; i++) { Thread.Sleep(1000); var s = new Stats(); gpu.Read(s, true); log.Add(DateTime.Now.ToString("HH:mm:ss.f ") + string.Format("FPS {0:0.0} {1} | CPU {2}% ASUS sensor {3} C, Windows sensor {4} C | GPU {5}% {6} C", fps.Read(pid), fps.Problem, cpu.Use(), asus.Read(AsusSensors.CpuTemp), zone.Read(), s.GpuUse, s.GpuTemp)); }
+            fps.Close(); gpu.Close();
+        }
+
         public static int Run(string[] args)
         {
-            string dir = Path.GetFullPath(args[0]); Directory.CreateDirectory(dir); File.Delete(Path.Combine(dir, "settings.ini"));
+            string dir = Path.GetFullPath(args[0]); Directory.CreateDirectory(dir); if (args.Length > 2 && args[1] == "live") { Live(uint.Parse(args[2])); File.WriteAllLines(Path.Combine(dir, "live.txt"), log); return 0; }
+            File.Delete(Path.Combine(dir, "settings.ini"));
             var looks = new Dictionary<string, Stats>
             {
                 { "game", new Stats { Fps = 143.6, CpuUse = 42, CpuTemp = 78, GpuUse = 97, GpuTemp = 71 } },

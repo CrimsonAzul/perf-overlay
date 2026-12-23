@@ -10,7 +10,7 @@ It uses well under 0.1% of the CPU and 40 to 60 MB of memory. Clicks go straight
 
 - Windows 11, 64-bit. Windows 10 should work too, but it's untested.
 - **FPS:** Intel's PresentMon service. It comes with Intel Graphics Software, or you can install [PresentMon](https://github.com/GameTechDev/PresentMon/releases) yourself. Tested with version 2.5.1.
-- **CPU temperature:** an ASUS laptop.
+- **CPU temperature:** ASUS laptops use ASUS's own sensor. Other PCs use the one Windows reports, if there is one.
 - **GPU use and temperature:** an NVIDIA graphics card.
 
 Anything your PC can't provide shows as "–". The rest keeps working.
