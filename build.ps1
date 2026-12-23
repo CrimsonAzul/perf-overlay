@@ -1,7 +1,7 @@
 # Builds PerfOverlay.exe from PerfOverlay.cs with the C# compiler that ships with Windows.
 #   -Out  : where to put the program (default: next to this script)
 #   -Extra: extra source file, used for the self-test build
-param([string]$Out = (Join-Path $PSScriptRoot 'PerfOverlay.exe'), [string]$Extra = '')
+param([string]$Out = (Join-Path $PSScriptRoot 'PerfOverlay.exe'), [string]$Extra = '', [string]$Define = '')
 
 $fw = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 
@@ -21,10 +21,10 @@ $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]1)
 $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([uint16]1); $bw.Write([uint16]32); $bw.Write([uint32]$png.Length); $bw.Write([uint32]22)
 $bw.Write($png); $bw.Close()
 
-$refs = 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms' | ForEach-Object { "/r:$fw\$_.dll" }
+$refs = 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Web.Extensions' | ForEach-Object { "/r:$fw\$_.dll" }
 $opts = @('/nologo', '/target:winexe', '/optimize+', '/platform:x64', "/win32icon:$ico", "/out:$Out")
-if ($Extra) { $opts += '/define:SELFTEST' }
-$src = @((Join-Path $PSScriptRoot 'PerfOverlay.cs')); if ($Extra) { $src += $Extra }
+if ($Extra) { $opts += '/define:SELFTEST' }; if ($Define) { $opts += "/define:$Define" }
+$src = @((Join-Path $PSScriptRoot 'PerfOverlay.cs'), (Join-Path $PSScriptRoot 'Updater.cs')); if ($Extra) { $src += $Extra }
 & "$fw\csc.exe" $opts $refs $src
 $code = $LASTEXITCODE
 Remove-Item $ico

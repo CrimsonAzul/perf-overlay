@@ -33,10 +33,15 @@ The program isn't signed, so Windows may warn you the first time. You can also [
   - corner, text size and background
   - hide when there's no FPS to show
   - start with Windows
+  - tell me about new versions
 
 Temperatures turn yellow when warm and red when hot. When a laptop's NVIDIA GPU is asleep, it should show "off" without waking it up (that part is untested).
 
 It may not appear over games in exclusive full screen. Borderless mode works. Web browsers show no FPS.
+
+## Updates
+
+Once a day it asks GitHub whether there is a newer version, and shows a small window if there is. You choose: update now, later, or skip that version. Nothing is downloaded before you say yes, the download is checked, and nothing about you or your PC is sent. It waits while a full-screen game is running. You can switch it off in the menu.
 
 ## Build
 

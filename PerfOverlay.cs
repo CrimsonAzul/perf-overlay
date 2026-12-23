@@ -22,7 +22,7 @@ using Microsoft.Win32.SafeHandles;
 
 [assembly: AssemblyTitle("Perf Overlay")]
 [assembly: AssemblyProduct("Perf Overlay")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace PerfOverlay
 {
@@ -418,6 +418,9 @@ namespace PerfOverlay
             refresh.Add(delegate { q.Checked = cfg.Get("quiet", "0", "1") == "1"; });
             var s = Item(menu.MenuItems, "Start with Windows", delegate { SetAutoStart(!AutoStart()); });
             refresh.Add(delegate { s.Checked = AutoStart(); });
+            var u = Item(menu.MenuItems, "Tell me about new versions", delegate { Updater.Enabled = !Updater.Enabled; });
+            refresh.Add(delegate { u.Checked = Updater.Enabled; });
+            Item(menu.MenuItems, "Check for updates now", delegate { Updater.Look(true); });
             menu.MenuItems.Add("-");
             var h = Item(menu.MenuItems, "Hide", ToggleHidden);
             refresh.Add(delegate { h.Text = (hidden ? "Show" : "Hide") + (hotkey ? "\tCtrl+Alt+F" : ""); });
@@ -460,7 +463,9 @@ namespace PerfOverlay
 #if SELFTEST
             return Test.Run(args);
 #else
+            Updater.Setup("PerfOverlay", "Perf Overlay", "perf-overlay", @"Local\PerfOverlayQuit"); if (Updater.Handle(args)) return 0;
             bool first;
+            using (var bye = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PerfOverlayQuit"))
             using (var again = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PerfOverlayToggle"))
             using (var one = new Mutex(true, @"Local\PerfOverlay", out first))
             {
@@ -468,6 +473,8 @@ namespace PerfOverlay
                 var w = new Overlay(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
                 w.Show(); w.Begin();
                 ThreadPool.RegisterWaitForSingleObject(again, delegate { w.BeginInvoke(new Action(w.ToggleHidden)); }, null, -1, false);
+                ThreadPool.RegisterWaitForSingleObject(bye, delegate { w.BeginInvoke(new Action(w.Close)); }, null, -1, true);        // an update is about to replace this version
+                Updater.Begin("");
                 Application.Run(w);
                 return 0;
             }
