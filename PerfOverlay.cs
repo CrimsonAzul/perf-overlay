@@ -22,7 +22,7 @@ using Microsoft.Win32.SafeHandles;
 
 [assembly: AssemblyTitle("Perf Overlay")]
 [assembly: AssemblyProduct("Perf Overlay")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
 
 namespace PerfOverlay
 {

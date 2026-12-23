@@ -98,6 +98,7 @@ static class Updater
         }
     }
 
+    [DllImport("user32")] static extern bool SetProcessDPIAware();
     [DllImport("shell32")] static extern int SHQueryUserNotificationState(out int state);
     static bool Busy() { int s; return SHQueryUserNotificationState(out s) == 0 && s >= 1 && s <= 4; }      // a full-screen game, a presentation, or nobody at the PC
     static bool Alive(int pid) { try { using (var p = Process.GetProcessById(pid)) return !p.HasExited; } catch (Exception) { return false; } }
@@ -110,7 +111,8 @@ static class Updater
         Set("last", DateTime.UtcNow.ToString("s", CultureInfo.InvariantCulture));
         if (r == null || r.Version <= Current) { if (asked) Say("You have the newest version, " + Current + "."); return; }
         if (!asked) { if (Get("skip") == r.Version.ToString()) return; while (Busy()) { Thread.Sleep(30000); if (!Alive(pid)) return; } }
-        Application.EnableVisualStyles(); Application.Run(new Popup(r, pid));
+        SetProcessDPIAware(); Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+        float scale; using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96; Application.Run(new Popup(r, pid, scale));
     }
     static void Say(string text) { if (Answer == null) MessageBox.Show(text, title, MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly); else File.WriteAllText(Exe + ".said.txt", text); }
 
@@ -139,44 +141,80 @@ static class Updater
     static void Swap(string from, string to) { for (int i = 0; ; i++) try { File.Move(from, to); return; } catch (IOException) { if (i >= 20) throw; Thread.Sleep(250); } }      // virus scanners can hold a new file for a moment
 
     // ---------- the popup ----------
+    // Everything is placed by hand from the size of the text, so it fits at any screen scaling. Windows' own scaling of old-style windows made the text box cover the buttons at 125%.
     sealed class Popup : Form
     {
-        readonly Label status = new Label(); readonly Button yes, later, skip; bool working;
+        readonly Label head = new Label(), status = new Label(); readonly TextBox notes = new TextBox(); readonly Button yes, later, skip; readonly float k; bool working;
         [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr h, int what, ref int value, int size);
         static Color C(int rgb) { return Color.FromArgb(255, rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255); }
+        int S(double v) { return (int)Math.Round(v * k); }
+        static int Tall(string text, Font f, int width) { return TextRenderer.MeasureText(text, f, new Size(width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height; }
 
-        public Popup(Release r, int pid)
+        public Popup(Release r, int pid, float scale)
         {
-            SuspendLayout(); AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi; Font = new Font("Segoe UI", 9.5f); BackColor = C(0x191919); ForeColor = C(0xEFEFEF);
-            Text = title + " update"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; StartPosition = FormStartPosition.CenterScreen; TopMost = true; Icon = Icon.ExtractAssociatedIcon(Exe); ClientSize = new Size(440, 300);
-            Controls.Add(new Label { Text = title + " " + r.Version + " is available", Font = new Font("Segoe UI Semibold", 13f), Location = new Point(18, 16), Size = new Size(404, 28) });
-            status.Text = "You have " + Current + ". Do you want to update?"; status.ForeColor = C(0xB4B4B4); status.Location = new Point(20, 48); status.Size = new Size(402, 38); Controls.Add(status);
-            Controls.Add(new TextBox { Text = r.Notes == "" ? "No notes for this version." : r.Notes, Multiline = true, ReadOnly = true, ScrollBars = r.Notes.Length > 350 ? ScrollBars.Vertical : ScrollBars.None, BorderStyle = BorderStyle.None, BackColor = C(0x242424), ForeColor = C(0xEFEFEF), Location = new Point(20, 90), Size = new Size(400, 146), TabStop = false, AccessibleName = "What's new" });
-            yes = Add("Update now", 20, 120, C(0xEFEFEF), C(0x121212)); later = Add("Later", 148, 84, C(0x333333), C(0xEFEFEF)); skip = Add("Skip this version", 280, 140, C(0x191919), C(0xB4B4B4));
+            k = scale; AutoScaleMode = AutoScaleMode.None; Font = new Font("Segoe UI", 13 * k, GraphicsUnit.Pixel); BackColor = C(0x191919); ForeColor = C(0xEFEFEF);
+            Text = title + " update"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; StartPosition = FormStartPosition.CenterScreen; TopMost = true; Icon = Icon.ExtractAssociatedIcon(Exe);
+            head.Text = title + " " + r.Version + " is available"; head.Font = new Font("Segoe UI Semibold", 18 * k, GraphicsUnit.Pixel); head.UseMnemonic = status.UseMnemonic = false; status.ForeColor = C(0xB4B4B4);
+            notes.Multiline = true; notes.ReadOnly = true; notes.BorderStyle = BorderStyle.None; notes.BackColor = C(0x242424); notes.ForeColor = C(0xEFEFEF); notes.TabStop = false; notes.AccessibleName = "What's new"; notes.Text = r.Notes == "" ? "No notes for this version." : r.Notes;
+            Controls.Add(head); Controls.Add(status); Controls.Add(notes);
+            yes = Add("Update now", C(0xEFEFEF), C(0x121212)); later = Add("Later", C(0x333333), C(0xEFEFEF)); skip = Add("Skip this version", C(0x191919), C(0xB4B4B4));
             yes.Click += delegate { Begin(r, pid); }; later.Click += delegate { Close(); }; skip.Click += delegate { Set("skip", r.Version.ToString()); Close(); };
-            AcceptButton = yes; CancelButton = later; ActiveControl = yes; ResumeLayout(false); PerformLayout();
+            AcceptButton = yes; CancelButton = later; ActiveControl = yes; Tell("You have " + Current + ". Do you want to update?");
             FormClosing += delegate(object s, FormClosingEventArgs e) { if (working && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
 #if UPDATETEST
             Shown += delegate { using (var b = new Bitmap(Width, Height)) { DrawToBitmap(b, new Rectangle(0, 0, Width, Height)); b.Save(Exe + ".popup.png"); } (Answer == "yes" ? yes : Answer == "skip" ? skip : later).PerformClick(); };
 #endif
         }
-        Button Add(string text, int x, int width, Color back, Color fore)
+        Button Add(string text, Color back, Color fore)
         {
-            var b = new Button { Text = text, Location = new Point(x, 252), Size = new Size(width, 32), FlatStyle = FlatStyle.Flat, BackColor = back, ForeColor = fore, UseVisualStyleBackColor = false }; b.FlatAppearance.BorderSize = 0; Controls.Add(b); return b;
+            var b = new Button { Text = text, FlatStyle = FlatStyle.Flat, BackColor = back, ForeColor = fore, UseVisualStyleBackColor = false }; b.FlatAppearance.BorderSize = 0; Controls.Add(b); return b;
         }
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); int on = 1; DwmSetWindowAttribute(Handle, 20, ref on, 4); }       // dark title bar
+
+        void Tell(string text) { status.Text = text; Arrange(); }
+        void Arrange()
+        {
+            int left = S(20), wide = S(400), y = S(16);
+            head.SetBounds(left, y, wide, Tall(head.Text, head.Font, wide)); y = head.Bottom + S(4);
+            status.SetBounds(left, y, wide, Tall(status.Text, Font, wide)); y = status.Bottom + S(12);
+            int need = Tall(notes.Text, Font, wide - S(24)) + S(8), most = S(220); notes.ScrollBars = need > most ? ScrollBars.Vertical : ScrollBars.None;
+            notes.SetBounds(left, y, wide, Math.Max(S(60), Math.Min(most, need))); y = notes.Bottom + S(16);
+            int x = left; foreach (var b in new[] { yes, later, skip }) { var t = TextRenderer.MeasureText(b.Text, Font); b.SetBounds(x, y, t.Width + S(28), t.Height + S(14)); x = b.Right + S(8); }
+            skip.Left = left + wide - skip.Width; ClientSize = new Size(wide + left * 2, yes.Bottom + S(18));
+        }
 
         void Begin(Release r, int pid)
         {
             working = true; yes.Enabled = later.Enabled = skip.Enabled = false;
-            Task.Run(delegate { Install(r, pid, t => BeginInvoke(new Action(delegate { status.Text = t; }))); }).ContinueWith(t => BeginInvoke(new Action(delegate
+            Task.Run(delegate { Install(r, pid, t => BeginInvoke(new Action(delegate { Tell(t); }))); }).ContinueWith(t => BeginInvoke(new Action(delegate
             {
                 working = false; if (t.Exception == null) { Close(); return; }
-                var e = t.Exception.GetBaseException(); status.Text = "The update didn't work, so you still have " + Current + ". " + e.Message; yes.Enabled = later.Enabled = skip.Enabled = true; yes.Text = "Try again"; later.Text = "Close";
+                var e = t.Exception.GetBaseException(); yes.Enabled = later.Enabled = skip.Enabled = true; yes.Text = "Try again"; later.Text = "Close"; Tell("The update didn't work, so you still have " + Current + ". " + e.Message);
 #if UPDATETEST
                 File.WriteAllText(Exe + ".said.txt", status.Text); Close();
 #endif
             })));
         }
+
+#if SELFTEST
+        protected override bool ShowWithoutActivation { get { return true; } }
+        // Draws the popup at a screen scaling and looks for anything that is cut off or covered. "" = fine
+        public string Problems(string message, string picture)
+        {
+            CreateControl(); if (message != null) Tell(message); var bad = new List<string>(); var all = Controls.Cast<Control>().ToArray();
+            foreach (var c in all)
+            {
+                if (!ClientRectangle.Contains(c.Bounds)) bad.Add(c.Text + " is outside the window"); foreach (var o in all) if (o != c && o.Bounds.IntersectsWith(c.Bounds)) bad.Add("'" + c.Text + "' covers '" + o.Text + "'");
+                var need = c == notes ? Size.Empty : TextRenderer.MeasureText(c.Text, c.Font, new Size(c.Width, int.MaxValue), c is Button ? TextFormatFlags.Default : TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix); if (need.Height > c.Height || need.Width > c.Width) bad.Add("'" + c.Text + "' is cut off");
+            }
+            int lines = Tall(notes.Text, Font, notes.ClientSize.Width - S(6)); if (notes.ScrollBars == ScrollBars.None && lines > notes.Height) bad.Add("the notes are cut off");
+            if (picture != null) { StartPosition = FormStartPosition.Manual; Location = new Point(-9000, 0); ShowInTaskbar = false; Show(); Application.DoEvents(); }      // Windows only draws what has been shown
+            if (picture != null) using (var b = new Bitmap(Width, Height)) { DrawToBitmap(b, new Rectangle(0, 0, Width, Height)); b.Save(picture); }
+            return string.Join("; ", bad);
+        }
+#endif
     }
+#if SELFTEST
+    public static string PopupProblems(float scale, string notes, string message, string picture) { using (var p = new Popup(new Release { Version = new Version(9, 9, 9), Notes = notes }, 0, scale)) return p.Problems(message, picture); }
+#endif
 }
